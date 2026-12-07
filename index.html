@@ -512,35 +512,76 @@ async function flushPending(){ let p=null; try{ p=JSON.parse(localStorage.getIte
   if(!p || !driveCfg().url || !navigator.onLine) return; const res=await postToDrive(p);
   if(res.ok){ try{ localStorage.removeItem(PENDING_LS); }catch(e){} setDriveStatus('ok','✓ Feuille en attente envoyée dans le dossier Drive.'); flash('✓ Feuille envoyée sur le Drive'); } }
 window.addEventListener('online', flushPending); setTimeout(flushPending, 1500);
-function loadScript(src){ return new Promise((ok,ko)=>{ const t=document.createElement('script'); t.src=src; t.onload=ok; t.onerror=ko; document.head.appendChild(t); }); }
-async function exportPDF(){
-  if(!dlCap){ window.print(); return; }
-  try{ flash('Préparation du PDF…');
-    if(!window.html2pdf) await loadScript('https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js');
-    const blob = await window.html2pdf().set({margin:8, html2canvas:{scale:2, backgroundColor:'#ffffff'}, jsPDF:{unit:'mm', format:'a4', orientation:'portrait'}, pagebreak:{mode:['css','legacy']}}).from(document.getElementById('docPreview')).outputPdf('blob');
-    await dlCap.save({filename:fileBase()+'.pdf', data:blob}); flash('✓ PDF enregistré');
-  }catch(e){ if(!e||e.code!=='declined') flash('PDF indisponible ici'); }
+let driveBusy=false;
+function driveStatus(t){setDriveStatus('wait',t);}
+function driveLoad(url){return new Promise((resolve,reject)=>{const x=document.createElement('script');let timer;const fail=()=>{clearTimeout(timer);x.remove();reject(new Error('Chargement impossible : '+url));};x.src=url;x.onload=()=>{clearTimeout(timer);resolve();};x.onerror=fail;timer=setTimeout(fail,15000);document.head.appendChild(x);});}
+async function driveLibrary(label,ready,urls){if(ready())return;for(const url of urls){try{await driveLoad(url);if(ready())return;}catch(e){}}throw new Error('Chargement impossible : '+label);}
+let driveReady;
+function driveInit(){return driveReady||(driveReady=Promise.all([
+ driveLibrary('Capture PDF',()=>!!window.html2canvas,['https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js','https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js','https://unpkg.com/html2canvas@1.4.1/dist/html2canvas.min.js']),
+ driveLibrary('Générateur PDF',()=>!!window.jspdf?.jsPDF,['https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js','https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js','https://unpkg.com/jspdf@2.5.1/dist/jspdf.umd.min.js'])
+ ]).catch(e=>{driveReady=null;throw e;}));}
+async function driveBuildPdf(preview){
+ const host=document.createElement('div');
+ host.style.cssText='position:fixed;left:0;top:0;width:720px;z-index:2147483647;background:white;pointer-events:none;';
+ const clone=preview.cloneNode(true);clone.removeAttribute('id');
+ clone.style.cssText='box-sizing:border-box;width:720px;max-width:none;padding:12px;border:0;margin:0;background:white;overflow:visible;';
+ host.dataset.rgisPdfCapture='1';host.appendChild(clone);document.body.appendChild(host);
+ try{
+ const sheet=clone.querySelector('.doc-sheet');if(sheet)sheet.style.marginBottom='0';
+ await Promise.all(Array.from(clone.querySelectorAll('img')).map(img=>img.decode?img.decode():Promise.resolve()));
+ if(document.fonts?.ready)await document.fonts.ready;
+ const w=clone.scrollWidth,h=clone.scrollHeight;
+ const scale=Math.min(2,Math.sqrt(12000000/(w*h)),8192/h);
+ const canvas=await html2canvas(clone,{scale,backgroundColor:'#ffffff',width:w,height:h,scrollX:0,scrollY:0,windowWidth:800,windowHeight:Math.max(900,h),logging:false,onclone:doc=>{const el=doc.querySelector('[data-rgis-pdf-capture]');if(el){el.style.position='absolute';el.style.top='0';el.style.left='0';}}});
+ if(!canvas.width||!canvas.height)throw new Error('Capture PDF vide');
+ const pdf=new window.jspdf.jsPDF({unit:'mm',format:'a4',orientation:'portrait'});
+ const maxW=194,maxH=281, ratio=canvas.height/canvas.width;
+ const fitW=Math.min(maxW,maxH/ratio);
+ if(fitW>=145){pdf.addImage(canvas,'PNG',(210-fitW)/2,8,fitW,fitW*ratio);}
+ else{
+ const bounds=Array.from(clone.querySelectorAll('tr,.doc-top,.doc-title,.doc-sigs,p')).map(el=>Math.round((el.getBoundingClientRect().bottom-clone.getBoundingClientRect().top)*canvas.height/h)).filter(y=>y>0&&y<canvas.height).sort((a,b)=>a-b);
+ const maxPx=Math.floor(maxH*canvas.width/maxW);let start=0;
+ while(start<canvas.height){const limit=Math.min(canvas.height,start+maxPx);const candidates=bounds.filter(y=>y>start+maxPx*.45&&y<=limit);const end=limit===canvas.height?limit:(candidates.pop()||limit);const part=document.createElement('canvas');part.width=canvas.width;part.height=end-start;part.getContext('2d').drawImage(canvas,0,start,canvas.width,end-start,0,0,part.width,part.height);if(start)pdf.addPage();pdf.addImage(part,'PNG',8,8,maxW,part.height*maxW/part.width);start=end;}
+ }
+ return pdf.output('blob');
+ }finally{host.remove();}
 }
+let preparedPdf=null;
+function pdfDownload(file){const url=URL.createObjectURL(file);const a=document.createElement('a');a.href=url;a.download=file.name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}
+async function pdfPrepare(share){
+ if(driveBusy)return;driveBusy=true;preparedPdf=null;
+ const button=document.getElementById('pdfShareReady');if(button)button.style.display='none';
+ try{driveStatus('Création du PDF…');await driveInit();const preview=document.getElementById('docPreview');if(!preview)throw Error('Ouvrez de nouveau Export.');
+ const blob=await driveBuildPdf(preview);preparedPdf=new File([blob],fileBase()+'.pdf',{type:'application/pdf'});
+ if(share&&navigator.canShare?.({files:[preparedPdf]})){if(button)button.style.display='';driveStatus('PDF prêt : appuyez sur Partager le PDF maintenant.');}
+ else{pdfDownload(preparedPdf);driveStatus(share?'PDF téléchargé : importez-le dans Google Drive.':'PDF téléchargé.');}
+ }catch(e){driveStatus('Échec : '+e.message);}finally{driveBusy=false;}
+}
+async function pdfShare(){if(!preparedPdf)return;try{await navigator.share({files:[preparedPdf]});driveStatus('Partage terminé selon le système. Vérifiez le dossier de destination.');}catch(e){driveStatus(e.name==='AbortError'?'Partage annulé.':'Partage impossible : utilisez Télécharger le PDF.');}}
+
+async function exportPDF(){return pdfPrepare(false);}
 function exportWord(){ download(printableHTML().replace("<html>","<html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word'>"), fileBase()+'.doc', 'application/msword'); }
 function exportCSV(){ download(buildCSV(), fileBase()+'.csv', 'text/csv'); }
 function renderExport(){
   const miss=missing();
-  return `<h1 class="page-title">Aperçu & export</h1>
+  return `<h1 class="page-title">Aperçu & export</h1><div class="banner">PIQA — Partage PDF sans clé API</div>
   <p class="page-desc">Le compte rendu d'inventaire au format de la feuille papier. Envoyez-le sur le Drive, ou enregistrez-le en PDF.</p>
   ${miss.length?`<div class="banner bad">⚠ À compléter : ${miss.map(esc).join(' · ')}</div>`:''}
   <div class="drive-box drive-only">
     <h3>Envoyer la feuille sur le Drive</h3>
-    <p class="hint" style="margin:0">Un appui suffit : la feuille arrive en PDF dans le dossier Drive de l'équipe. Sans réseau, elle partira toute seule dès le retour du réseau.</p>
-    <button class="btn accent" style="margin-top:10px" onclick="sendToDrive()">☁ Envoyer sur le Drive</button>
+    <p class="hint" style="margin:0">Envoi direct après configuration du script PIQA par le responsable. Pour un autre Drive, utilisez le partage PDF.</p>
+    <button class="btn accent" style="margin-top:10px" onclick="sendToDrive()">☁ Envoyer directement au Drive RGIS</button>
     <div id="driveStatus" class="drive-status"></div>
     <details><summary>Réglage de l’envoi (responsable uniquement)</summary>
       <label style="margin-top:8px">Adresse du script Google</label><input id="drvUrl" type="text" value="${esc(driveCfg().url)}" placeholder="https://script.google.com/macros/s/…/exec">
-      <label style="margin-top:8px">Code secret</label><input id="drvKey" type="text" value="${esc(driveCfg().key)}">
+      <label style="margin-top:8px">Code secret</label><input id="drvKey" type="password" value="${esc(driveCfg().key)}">
       <button class="btn-sm" style="margin-top:8px" onclick="saveDriveCfg()">Enregistrer le réglage</button>
     </details>
   </div>
   <div class="export-bar">
-    <button class="btn ghost" onclick="exportPDF()">🖨 Enregistrer en PDF</button>
+    <button class="btn accent" onclick="pdfPrepare(true)">Partager vers un autre Drive</button><button class="btn accent" id="pdfShareReady" style="display:none" onclick="pdfShare()">Partager le PDF maintenant</button>
+    <button class="btn ghost" onclick="exportPDF()">Télécharger le PDF</button>
     <button class="btn ghost word-btn" onclick="exportWord()">⬇ Word (.doc)</button>
     <button class="btn ghost" onclick="exportCSV()">⬇ Tableur (.csv)</button>
     <button class="btn ghost" onclick="downloadFilledCopy()">⬇ Copie modifiable (.html)</button>
