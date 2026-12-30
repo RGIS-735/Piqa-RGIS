@@ -255,13 +255,19 @@ const STORE_KEY = 'rgis-piqa-draft';
    PERSISTENCE
 --------------------------------------------------------------- */
 let saveTimeout;
+function flushDraft(showIndicator=false){
+  if(saveTimeout===undefined) return;
+  clearTimeout(saveTimeout);
+  saveTimeout=undefined;
+  let ok=false; try{ localStorage.setItem(STORE_KEY, JSON.stringify({state, refNumber})); ok=true; }catch(e){}
+  if(ok && showIndicator){ const ind=document.getElementById('saveIndicator'); ind.classList.add('show'); setTimeout(()=>ind.classList.remove('show'),1200); }
+}
 function autosave(){
   clearTimeout(saveTimeout);
-  saveTimeout = setTimeout(()=>{
-    let ok=false; try{ localStorage.setItem(STORE_KEY, JSON.stringify({state, refNumber})); ok=true; }catch(e){}
-    if(ok){ const ind=document.getElementById('saveIndicator'); ind.classList.add('show'); setTimeout(()=>ind.classList.remove('show'),1200); }
-  }, 400);
+  saveTimeout=setTimeout(()=>flushDraft(true),400);
 }
+window.addEventListener('pagehide',()=>flushDraft());
+document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='hidden') flushDraft(); });
 function loadDraft(){
   const embedded = Object.values(state.m).some(v=>v) || Object.keys(state.checks).length || Object.keys(state.rates).length;
   if(embedded) return;
@@ -405,7 +411,9 @@ function initSignatures(){
     cv.width=w*ratio; cv.height=h*ratio; const ctx=cv.getContext('2d'); ctx.scale(ratio,ratio);
     ctx.lineWidth=2.2; ctx.lineCap='round'; ctx.lineJoin='round'; ctx.strokeStyle='#1D4153';
     if(state.m[key]){ const img=new Image(); img.onload=()=>ctx.drawImage(img,0,0,w,h); img.src=state.m[key]; }
-    let drawing=false, last=null; const pos=e=>{ const r=cv.getBoundingClientRect(); return {x:e.clientX-r.left, y:e.clientY-r.top}; };
+    let drawing=false, last=null;
+    // Keep the original drawing buffer; map pointer coordinates after CSS resizes.
+    const pos=e=>{ const r=cv.getBoundingClientRect(); return {x:(e.clientX-r.left)*w/r.width, y:(e.clientY-r.top)*h/r.height}; };
     cv.addEventListener('pointerdown', e=>{ drawing=true; last=pos(e); cv.setPointerCapture(e.pointerId); const ph=cv.parentElement.querySelector('.sig-ph'); if(ph) ph.remove(); });
     cv.addEventListener('pointermove', e=>{ if(!drawing) return; const p=pos(e); ctx.beginPath(); ctx.moveTo(last.x,last.y); ctx.lineTo(p.x,p.y); ctx.stroke(); last=p; });
     const end=()=>{ if(!drawing) return; drawing=false; state.m[key]=cv.toDataURL('image/png'); autosave(); const lab=cv.parentElement.nextElementSibling.querySelector('span'); if(lab) lab.textContent='✔ Signature enregistrée'; };
@@ -629,7 +637,8 @@ function renderContent(){
   refreshDerived();
 }
 function init(){ loadDraft(); renderRail(); renderContent(); }
-window.addEventListener('resize', ()=>{ if(currentStep===0){ clearTimeout(window._rz); window._rz=setTimeout(()=>{ const y=window.scrollY; renderContent(); window.scrollTo(0,y); },250); } });
+// Responsive CSS handles viewport changes without replacing focused fields or signature canvases.
+// Android keyboards (including IME composition) can trigger resize while typing.
 init();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('./sw.js').catch(console.error);
 </script>
