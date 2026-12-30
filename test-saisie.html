@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PIQA — Test de saisie Android</title>
+<style>
+:root{color-scheme:light;--ink:#1d4153;--accent:#dc263f;--line:#d6d9db}
+*{box-sizing:border-box}
+body{margin:0;background:#f7f5f2;color:var(--ink);font:16px/1.45 Arial,sans-serif}
+header{padding:18px 22px;background:var(--ink);color:#fff;font-weight:bold}
+main{max-width:760px;margin:auto;padding:20px}
+h1{font-size:25px;margin:0 0 8px}h2{font-size:18px;margin:0 0 10px}
+section{background:white;border:1px solid var(--line);border-radius:10px;padding:18px;margin:16px 0}
+label{display:block;font-weight:bold;margin:12px 0 6px}
+input,textarea{width:100%;padding:12px;font:inherit;color:var(--ink);border:1px solid #9faeb5;border-radius:6px;background:#fff}
+input:focus,textarea:focus{outline:2px solid var(--accent);outline-offset:1px}
+textarea{min-height:75px}
+small,.hint{color:#4c6675;font-size:14px}
+button{font:inherit;font-weight:bold;border:1px solid var(--ink);border-radius:6px;padding:10px 14px;background:var(--ink);color:white;cursor:pointer}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:250px;overflow:auto;background:#edf1f3;padding:10px;font-size:13px;border-radius:5px}
+#results{font-size:14px}
+#copy-status{min-height:1.4em}
+</style>
+</head>
+<body>
+<header>RGIS · PIQA / Diagnostic Android</header>
+<main>
+<h1>Test indépendant de saisie</h1>
+<p>Ce test ne modifie aucun inventaire, n'enregistre aucun texte et n'envoie rien sur Internet. Utilisez uniquement les exemples, pas de données de magasin.</p>
+<section>
+<h2>A — Champs natifs, sans sauvegarde</h2>
+<p class="hint">Tapez ABCDE, puis effacez et recommencez avec chacun des deux claviers (si disponibles).</p>
+<label for="native">Texte</label><input id="native" type="text" placeholder="ABCDE" autocomplete="off">
+<label for="zone">Commentaire</label><textarea id="zone" placeholder="ABCDE" autocomplete="off"></textarea>
+<label for="numeric">Nombre</label><input id="numeric" type="text" inputmode="numeric" placeholder="12345" autocomplete="off">
+</section>
+<section>
+<h2>B — Saisie et sauvegarde simulée PIQA</h2>
+<p class="hint">Tapez à nouveau ABCDE. La sauvegarde de test après 400 ms ne stocke que le nombre de caractères, dans une clé distincte de PIQA.</p>
+<label for="saved">Texte avec sauvegarde simulée</label><input id="saved" type="text" placeholder="ABCDE" autocomplete="off">
+<p id="save-status" role="status">Aucune saisie</p>
+</section>
+<section>
+<h2>Résultat à transmettre</h2>
+<p class="hint">Le rapport indique les types d'événements et les nombres de caractères, jamais le texte saisi ni les touches exactes. Envoyez une capture ou copiez le rapport dans le chat.</p>
+<div id="results"></div>
+<pre id="log" aria-label="Journal de saisie"></pre>
+<button id="copy" type="button">Copier le rapport</button>
+<p id="copy-status" role="status"></p>
+</section>
+</main>
+<script>
+'use strict';
+const fields=['native','zone','numeric','saved'];
+const stats=Object.fromEntries(fields.map(id=>[id,{input:0,keydown:0,blur:0,focus:0,composition:0,length:0}]));
+const events=[];
+const key='rgis-piqa-diagnostic-only-v1';
+let timer,saveState='non testée',resizeCount=0,visualResizeCount=0;
+const el=id=>document.getElementById(id);
+function active(){return fields.includes(document.activeElement?.id)?document.activeElement.id:'aucun champ';}
+function record(message){
+ events.push(message);
+ if(events.length>50)events.shift();
+ render();
+}
+function render(){
+ el('results').textContent=fields.map(id=>id+': '+stats[id].length+' caractère(s), '+stats[id].input+' événement(s) input, '+stats[id].keydown+' touche(s), '+stats[id].blur+' perte(s) de focus').join(' | ');
+ el('log').textContent=events.join('\n');
+}
+function report(){
+ return ['PIQA diagnostic v1',navigator.userAgent,'Dimensions actuelles: '+window.innerWidth+'x'+window.innerHeight,'Redimensionnements: '+resizeCount+' (viewport visuel: '+visualResizeCount+')','Sauvegarde simulée: '+saveState,...fields.map(id=>id+': '+JSON.stringify(stats[id])),'Journal:',...events].join('\n');
+}
+for(const type of ['focus','blur','keydown','beforeinput','input','compositionstart','compositionend','change']){
+ document.addEventListener(type,e=>{
+ const id=e.target?.id;
+ if(!fields.includes(id))return;
+ const s=stats[id];s.length=e.target.value.length;
+ if(type==='compositionstart'||type==='compositionend')s.composition++;
+ if(type in s && type!=='length')s[type]++;
+ record(type+' · '+id+' · '+s.length+' caractère(s) · focus: '+active()+(e.isComposing?' · composition':''));
+ },{capture:true,passive:true});
+}
+el('saved').addEventListener('input',()=>{
+ clearTimeout(timer);
+ const n=el('saved').value.length;
+ el('save-status').textContent='Sauvegarde simulée en cours…';
+ timer=setTimeout(()=>{
+ try{localStorage.setItem(key,JSON.stringify({length:n}));saveState='OK';}catch(e){saveState='indisponible ('+e.name+')';}
+ el('save-status').textContent='Sauvegarde simulée : '+saveState+' · '+n+' caractère(s)';
+ record('autosave · '+saveState+' · focus: '+active());
+ },400);
+});
+window.addEventListener('resize',()=>{resizeCount++;record('resize · '+window.innerWidth+'x'+window.innerHeight+' · focus: '+active());},{passive:true});
+window.visualViewport?.addEventListener('resize',()=>{visualResizeCount++;record('visual resize · '+Math.round(window.visualViewport.height)+' px · focus: '+active());},{passive:true});
+el('copy').addEventListener('click',async()=>{
+ try{await navigator.clipboard.writeText(report());el('copy-status').textContent='Rapport copié.';}
+ catch(e){el('copy-status').textContent='Copie indisponible : faites une capture du résultat.';el('log').textContent=report();}
+});
+render();
+</script>
+</body>
+</html>
