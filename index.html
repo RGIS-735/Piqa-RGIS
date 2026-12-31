@@ -222,7 +222,7 @@ let state = {"m":{"client":"","numMagasin":"","ville":"","date":"","respMagasin"
 let refNumber = "CRI-" + Math.random().toString(36).slice(2,6).toUpperCase();
 
 /* Adresse du script Google qui reçoit les feuilles (le même que pour la feuille de balisage) */
-const DRIVE = {url:"", key:""};
+const DRIVE = {url:"https://script.google.com/macros/s/AKfycbylC6A_psjkk0rmRx9lOEBK1L1rVs5g8jIzI8tEtTW1DMQTwLakyE0UYGeatNSyfuY7ww/exec"};
 
 /* ---------------------------------------------------------------
    CONSTANTES
@@ -492,34 +492,20 @@ function buildCSV(){
 /* ---------------------------------------------------------------
    EXPORT : DRIVE, PDF, CSV, WORD
 --------------------------------------------------------------- */
-const DRIVE_LS='rgis-piqa-drive', PENDING_LS='rgis-piqa-pending';
-function driveCfg(){ let o={}; try{ o=JSON.parse(localStorage.getItem(DRIVE_LS)||'{}'); }catch(e){} return {url:(o.url||DRIVE.url||'').trim(), key:(o.key||DRIVE.key||'').trim()}; }
-function saveDriveCfg(){ const url=document.getElementById('drvUrl').value.trim(), key=document.getElementById('drvKey').value.trim(); try{ localStorage.setItem(DRIVE_LS, JSON.stringify({url,key})); }catch(e){} setDriveStatus('ok','✓ Réglage enregistré sur cet appareil.'); }
-function setDriveStatus(c,t){ const el=document.getElementById('driveStatus'); if(el){ el.className='drive-status '+c; el.textContent=t; } }
-function exportPayload(){ const m=state.m; return {key:driveCfg().key, filename:fileBase(), date:m.date||'', ville:m.ville||'', enseigne:m.client||'', html:printableHTML(), csv:buildCSV()}; }
-async function postToDrive(payload){
-  const url=driveCfg().url;
-  try{ const r=await fetch(url,{method:'POST', body:JSON.stringify(payload)}); const j=await r.json().catch(()=>null);
-    if(j && j.ok) return {ok:true}; if(j && j.error) return {ok:false, msg:j.error}; return {ok:false, msg:'Réponse non confirmée'}; }
-  catch(e){ if(!navigator.onLine) return {offline:true};
-    return {ok:false,msg:'Envoi non confirmé : vérifiez la connexion et les réglages.'}; }
-}
-async function sendToDrive(){
-  if(!driveCfg().url){ setDriveStatus('bad','L’adresse d’envoi n’est pas encore réglée : ouvrez « Réglage de l’envoi » ci-dessous.'); return; }
-  const payload=exportPayload();
-  if(!navigator.onLine){ queuePending(payload); return; }
-  setDriveStatus('wait','Envoi en cours…');
-  const res=await postToDrive(payload);
-  if(res.offline){ queuePending(payload); return; }
-  if(!res.ok){ setDriveStatus('bad','Envoi refusé : '+res.msg); return; }
-  try{ localStorage.removeItem(PENDING_LS); }catch(e){}
-  setDriveStatus('ok', res.unsure ? '✓ Feuille envoyée. Vérifiez sa présence dans le dossier Drive.' : '✓ Feuille envoyée dans le dossier Drive.');
-}
-function queuePending(p){ try{ localStorage.setItem(PENDING_LS, JSON.stringify(p)); }catch(e){} setDriveStatus('wait','Pas de réseau : la feuille partira toute seule dès le retour du réseau (laissez la page ouverte).'); }
-async function flushPending(){ let p=null; try{ p=JSON.parse(localStorage.getItem(PENDING_LS)||'null'); }catch(e){}
-  if(!p || !driveCfg().url || !navigator.onLine) return; const res=await postToDrive(p);
-  if(res.ok){ try{ localStorage.removeItem(PENDING_LS); }catch(e){} setDriveStatus('ok','✓ Feuille en attente envoyée dans le dossier Drive.'); flash('✓ Feuille envoyée sur le Drive'); } }
-window.addEventListener('online', flushPending); setTimeout(flushPending, 1500);
+const DRIVE_LS='rgis-piqa-drive';
+function driveCfg(){let o={};try{o=JSON.parse(localStorage.getItem(DRIVE_LS)||'{}');}catch(e){}return {url:DRIVE.url,key:String(o.key||'').trim()};}
+function saveDriveCfg(){const key=document.getElementById('drvKey').value.trim();if(!key){setDriveStatus('bad','Renseignez le code d’envoi RGIS.');return;}try{localStorage.setItem(DRIVE_LS,JSON.stringify({key}));document.getElementById('drvKey').value='';setDriveStatus('ok','✓ Code enregistré sur cet appareil.');flushPending();}catch(e){setDriveStatus('bad','Impossible d’enregistrer le réglage.');}}
+let lastDriveStatus=null;
+function setDriveStatus(c,t,url){lastDriveStatus={c,t,url};const el=document.getElementById('driveStatus');if(el){el.className='drive-status '+c;el.textContent=t;if(url){const a=document.createElement('a');a.href=url;a.target='_blank';a.rel='noopener noreferrer';a.textContent=' Ouvrir le PDF';el.appendChild(a);}}}
+function queueDB(){return new Promise((resolve,reject)=>{const req=indexedDB.open('rgis-piqa-uploads',1);req.onupgradeneeded=()=>req.result.createObjectStore('pending',{keyPath:'submissionId'});req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});}
+async function queueOp(mode,action){const db=await queueDB();try{return await new Promise((resolve,reject)=>{const tx=db.transaction('pending',mode);const req=action(tx.objectStore('pending'));let value;req.onsuccess=()=>{value=req.result;};tx.oncomplete=()=>resolve(value);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||Error('Stockage interrompu'));});}finally{db.close();}}
+function toBase64(blob){return new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(String(r.result).split(',')[1]);r.onerror=()=>reject(r.error);r.readAsDataURL(blob);});}
+async function submissionId(snapshot){const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(snapshot));return Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,'0')).join('').slice(0,32);}
+async function postToDrive(payload){const cfg=driveCfg();try{const r=await fetch(cfg.url,{method:'POST',body:JSON.stringify({...payload,key:cfg.key})});const j=await r.json().catch(()=>null);if(j?.ok&&j.type==='piqa'&&typeof j.url==='string'&&j.url.startsWith('https://drive.google.com/'))return {ok:true,url:j.url};return {ok:false,msg:j?.error||'Réponse du serveur non confirmée'};}catch(e){return {ok:false,msg:'Connexion indisponible ou envoi non confirmé'};}}
+async function deliverPending(payload){if(!navigator.onLine){setDriveStatus('wait','PDF conservé en attente. Laissez la page ouverte pour l’envoi au retour du réseau.');return false;}setDriveStatus('wait','Envoi vers le dossier PIQA…');const res=await postToDrive(payload);if(!res.ok){setDriveStatus('bad','Envoi non confirmé : '+res.msg+'. PDF conservé en attente.');return false;}try{await queueOp('readwrite',s=>s.delete(payload.submissionId));}catch(e){/* Le serveur déduplique une nouvelle tentative. */}setDriveStatus('ok','✓ PDF déposé dans le dossier PIQA.',res.url);return true;}
+async function sendToDrive(){if(driveBusy)return;const miss=missing();if(miss.length){setDriveStatus('bad','Complétez la feuille avant l’envoi : '+miss.join(' · '));return;}if(!driveCfg().key){setDriveStatus('bad','Première utilisation : enregistrez le code d’envoi RGIS ci-dessous.');document.getElementById('drvKey')?.closest('details')?.setAttribute('open','');return;}driveBusy=true;try{const snapshot=JSON.stringify({state,refNumber}),filename=fileBase();const id=await submissionId(snapshot);let p=await queueOp('readonly',s=>s.get(id));if(!p){setDriveStatus('wait','Création du PDF avec les signatures…');await driveInit();const preview=document.getElementById('docPreview');if(!preview||JSON.stringify({state,refNumber})!==snapshot)throw Error('La feuille a changé, revenez à Export et réessayez');const blob=await driveBuildPdf(preview);p={type:'piqa',submissionId:id,filename,pdf:await toBase64(blob)};if(p.pdf.length>26000000)throw Error('PDF trop volumineux');await queueOp('readwrite',s=>s.put(p));}await deliverPending(p);}catch(e){setDriveStatus('bad','Envoi impossible : '+e.message+'. La feuille reste enregistrée sur cet appareil.');}finally{driveBusy=false;}}
+async function flushPending(){if(driveBusy||!driveCfg().key||!navigator.onLine)return;driveBusy=true;try{const pending=await queueOp('readonly',s=>s.getAll());for(const p of pending){if(!await deliverPending(p))break;}}catch(e){setDriveStatus('bad','Impossible de lire la file d’attente.');}finally{driveBusy=false;}}
+window.addEventListener('online', flushPending);setTimeout(flushPending,1500);
 let driveBusy=false;
 function driveStatus(t){setDriveStatus('wait',t);}
 function driveLoad(url){return new Promise((resolve,reject)=>{const x=document.createElement('script');let timer;const fail=()=>{clearTimeout(timer);x.remove();reject(new Error('Chargement impossible : '+url));};x.src=url;x.onload=()=>{clearTimeout(timer);resolve();};x.onerror=fail;timer=setTimeout(fail,15000);document.head.appendChild(x);});}
@@ -573,17 +559,16 @@ function exportWord(){ download(printableHTML().replace("<html>","<html xmlns:o=
 function exportCSV(){ download(buildCSV(), fileBase()+'.csv', 'text/csv'); }
 function renderExport(){
   const miss=missing();
-  return `<h1 class="page-title">Aperçu & export</h1><div class="banner">PIQA — Partage PDF sans clé API</div>
+  return `<h1 class="page-title">Aperçu & export</h1><div class="banner">PIQA — Envoi direct du PDF</div>
   <p class="page-desc">Le compte rendu d'inventaire au format de la feuille papier. Envoyez-le sur le Drive, ou enregistrez-le en PDF.</p>
   ${miss.length?`<div class="banner bad">⚠ À compléter : ${miss.map(esc).join(' · ')}</div>`:''}
   <div class="drive-box drive-only">
     <h3>Envoyer la feuille sur le Drive</h3>
-    <p class="hint" style="margin:0">Envoi direct après configuration du script PIQA par le responsable. Pour un autre Drive, utilisez le partage PDF.</p>
-    <button class="btn accent" style="margin-top:10px" onclick="sendToDrive()">☁ Envoyer directement au Drive RGIS</button>
-    <div id="driveStatus" class="drive-status"></div>
+    <p class="hint" style="margin:0">Validez la feuille pour déposer le PDF signé directement dans le dossier PIQA. Le code RGIS n’est à renseigner qu’une fois par appareil.</p>
+    <button class="btn accent" style="margin-top:10px" onclick="sendToDrive()">☁ Valider et envoyer au Drive PIQA</button>
+    <div id="driveStatus" class="drive-status" role="status" aria-live="polite"></div>
     <details><summary>Réglage de l’envoi (responsable uniquement)</summary>
-      <label style="margin-top:8px">Adresse du script Google</label><input id="drvUrl" type="text" value="${esc(driveCfg().url)}" placeholder="https://script.google.com/macros/s/…/exec">
-      <label style="margin-top:8px">Code secret</label><input id="drvKey" type="password" value="${esc(driveCfg().key)}">
+      <label style="margin-top:8px">Code secret</label><input id="drvKey" type="password" autocomplete="off" placeholder="Code d’envoi RGIS">
       <button class="btn-sm" style="margin-top:8px" onclick="saveDriveCfg()">Enregistrer le réglage</button>
     </details>
   </div>
@@ -613,7 +598,7 @@ function renderGuide(){
     ${step(3,'Pièces & préparation',['Écrivez le <b>nombre de pièces</b> : réserve, surface de vente, réétiquetage, inconnus. Le <b>total</b> se calcule tout seul.','Touchez <b>OK</b> ou <b>À revoir</b> pour chaque point de préparation.','Ajoutez un <b>commentaire RGIS</b> si besoin.'],2)}
     ${step(4,'Avis du magasin',['<b>Donnez l’appareil au responsable du magasin.</b>','Il écrit son <b>commentaire</b> s’il le souhaite.','Il touche une <b>note de 1 à 5</b> pour chaque ligne (5 = bien, 4 = juste, 3 et en dessous = médiocre).'],3)}
     ${step(5,'Signatures',['Le <b>responsable RGIS</b> signe avec le doigt dans le premier cadre.','Le <b>responsable magasin</b> signe dans le deuxième cadre.','Signature ratée ? Appuyez sur <b>« Effacer »</b> et recommencez.'],4)}
-    ${step(6,'Export',['Appuyez sur <b>« ☁ Envoyer sur le Drive »</b> : la feuille arrive toute seule dans le dossier Drive.','Pas de réseau ? Elle partira <b>toute seule</b> dès le retour du réseau.','Vous voulez aussi le PDF ? Appuyez sur <b>« Enregistrer en PDF »</b>.'],5)}
+    ${step(6,'Export',['Appuyez sur <b>« ☁ Valider et envoyer au Drive PIQA »</b> : la feuille arrive toute seule dans le dossier Drive.','Si le PDF a pu être créé hors ligne, l’envoi reprend dès le retour du réseau. Sinon, revenez à Export et réessayez.','Vous voulez aussi le PDF ? Appuyez sur <b>« Enregistrer en PDF »</b>.'],5)}
   </div>
   <div class="card"><h2>Les 3 règles d'or</h2>
     <div class="rule"><b class="n">1</b><span><b>Une feuille vide à chaque inventaire</b> : appuyez sur « ↺ Nouvel inventaire ».</span></div>
@@ -634,6 +619,7 @@ function renderContent(){
   const views=[renderForm, renderExport, renderGuide];
   document.getElementById('content').innerHTML = views[currentStep]();
   if(currentStep===0) initSignatures();
+  if(currentStep===1&&lastDriveStatus)setDriveStatus(lastDriveStatus.c,lastDriveStatus.t,lastDriveStatus.url);
   refreshDerived();
 }
 function init(){ loadDraft(); renderRail(); renderContent(); }
